@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         Urdu Nastaliq
 // @namespace    husain-urdu-nastaliq
-// @version      1.1.0
-// @description  Render Urdu in Noto Nastaliq and preserve the order of inline Urdu quotes
+// @version      1.2.0
+// @description  Render Urdu in Noto Nastaliq and keep inline Urdu quotes readable when they wrap
 // @match        *://*/*
 // @run-at       document-start
 // @updateURL    https://gist.githubusercontent.com/husain-zaidi/7a48586ebadb81edea7bea89ac45118e/raw/urdu_nastaliq_tampermonkey.js
@@ -10,120 +10,141 @@
 // ==/UserScript==
 
 (function () {
-    const URDU_RE = /[\u0600-\u06FF]/;
-
-    // Direction controls are equivalent to an inline dir="rtl" isolate. Keep the
-    // original Text node in place so streamed updates can replace it normally.
-    function isolateInlineUrduQuotes(text) {
-        if (!/[\u0600-\u06FF]/u.test(text)) return text;
-        const quotes = /“([^”\n]+)”|«([^»\n]+)»|"([^"\n]+)"|‘([^’\n]+)’/gu;
-        return text.replace(quotes, (quote, curly, guillemet, straight, single, offset) => {
-            const inner = curly ?? guillemet ?? straight ?? single;
-            if (/[\u202A-\u202E\u2066-\u2069]/u.test(inner)) return quote;
-            // Require an Urdu/Arabic-script opening and surrounding Latin prose.
-            // An Urdu paragraph and a Latin quote that only mentions Urdu stay as-is.
-            const firstLetter = inner.match(/\p{Letter}/u)?.[0];
-            if (!firstLetter || !/\p{Script=Arabic}/u.test(firstLetter)) return quote;
-            const before = text.slice(0, offset);
-            const after = text.slice(offset + quote.length);
-            if (!/\p{Script=Latin}/u.test(before + after)) return quote;
-            return quote[0] + '\u2067' + inner + '\u2069' + quote.at(-1);
-        });
-    }
+    const URDU_RE = /[\u0600-\u06FF]/u;
+    const QUOTES = /“([^”\n]+)”|«([^»\n]+)»|"([^"\n]+)"|‘([^’\n]+)’/gu;
+    const PROTECTED = 'script, style, code, pre, input, textarea, button, select, option, kbd, samp, [contenteditable]:not([contenteditable=false])';
+    const BLOCK = 'p, li, blockquote, h1, h2, h3, h4, h5, h6, td, th, figcaption, [data-message-author-role], .markdown, .prose';
+    const anchors = new WeakMap();
+    const generated = new WeakSet();
 
     function injectStyle() {
-    if (document.getElementById("mobile-urdu-nastaliq-style")) return;
+        if (document.getElementById('mobile-urdu-nastaliq-style')) return;
+        const style = document.createElement('style');
+        style.id = 'mobile-urdu-nastaliq-style';
+        style.textContent = `
+            @import url('https://fonts.googleapis.com/css2?family=Noto+Nastaliq+Urdu:wght@400;700&display=swap');
 
-    const style = document.createElement("style");
-    style.id = "mobile-urdu-nastaliq-style";
-    style.textContent = `
-        @import url('https://fonts.googleapis.com/css2?family=Noto+Nastaliq+Urdu:wght@400;700&display=swap');
+            .mobile-urdu-nastaliq,
+            .mobile-urdu-nastaliq *:not(code):not(pre):not(input):not(textarea):not(button) {
+                font-family: "Noto Nastaliq Urdu", serif !important;
+                line-height: 1.8 !important;
+                text-rendering: optimizeLegibility !important;
+            }
 
-        .mobile-urdu-nastaliq,
-        .mobile-urdu-nastaliq *:not(code):not(pre):not(input):not(textarea):not(button) {
-        font-family: "Noto Nastaliq Urdu", serif !important;
-        line-height: 1.8 !important;
-        text-rendering: optimizeLegibility !important;
+            bdi.mobile-urdu-quote {
+                display: inline-block !important;
+                max-inline-size: 100% !important;
+                vertical-align: baseline !important;
+                white-space: normal !important;
+                overflow-wrap: anywhere !important;
+                direction: rtl !important;
+                unicode-bidi: isolate !important;
+                text-align: right !important;
+            }
+        `;
+        (document.head || document.documentElement).appendChild(style);
+    }
+
+    function removeOldQuoteParts(node) {
+        const previous = anchors.get(node);
+        if (!previous) return;
+        for (const child of previous.parts) {
+            if (child.parentNode === previous.parent) child.remove();
         }
-    `;
+        anchors.delete(node);
+    }
 
-    document.documentElement.appendChild(style);
+    function formatQuotes(node) {
+        const previous = anchors.get(node);
+        if (previous) {
+            if (node.data === previous.prefix) return;
+            removeOldQuoteParts(node);
+        }
+
+        const text = node.data;
+        const matches = [];
+        for (const match of text.matchAll(QUOTES)) {
+            const original = match[0];
+            // The README already uses a Unicode RTL isolate so it also works
+            // without any extension. The wrapper makes that isolate wrap as a unit.
+            const inner = (match[1] ?? match[2] ?? match[3] ?? match[4])
+                .replace(/^\u2067([^\u2066-\u2069]*)\u2069$/u, '$1');
+            if (/[\u202A-\u202E\u2066-\u2069]/u.test(inner)) continue;
+            const firstLetter = inner.match(/\p{Letter}/u)?.[0];
+            if (!firstLetter || !/\p{Script=Arabic}/u.test(firstLetter)) continue;
+            const end = match.index + original.length;
+            if (!/\p{Script=Latin}/u.test(text.slice(0, match.index) + text.slice(end))) continue;
+            matches.push({start:match.index, end, quote:original[0] + inner + original.at(-1)});
+        }
+        if (!matches.length) return;
+
+        const prefix = text.slice(0, matches[0].start);
+        const parts = [];
+        const parent = node.parentNode;
+        const fragment = document.createDocumentFragment();
+        const add = part => {
+            generated.add(part);
+            parts.push(part);
+            fragment.appendChild(part);
+        };
+        let cursor = matches[0].start;
+        for (const {start, end, quote} of matches) {
+            if (start > cursor) add(document.createTextNode(text.slice(cursor, start)));
+            const isolate = document.createElement('bdi');
+            isolate.dir = 'rtl';
+            isolate.className = 'mobile-urdu-quote';
+            isolate.textContent = quote;
+            add(isolate);
+            cursor = end;
+        }
+        if (cursor < text.length) add(document.createTextNode(text.slice(cursor)));
+
+        // Keep the page's original Text node anchored. If a live UI updates
+        // or removes it, the observer drops our generated siblings first.
+        anchors.set(node, {prefix, parent, parts});
+        node.data = prefix;
+        parent.insertBefore(fragment, node.nextSibling);
     }
 
     function markUrdu(root = document.body) {
-    if (!root) return;
+        if (!root || ![Node.ELEMENT_NODE, Node.TEXT_NODE].includes(root.nodeType)) return;
+        const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+        const nodes = root.nodeType === Node.TEXT_NODE ? [root] : [];
+        while (walker.nextNode()) nodes.push(walker.currentNode);
 
-    const walker = document.createTreeWalker(
-        root,
-        NodeFilter.SHOW_TEXT,
-        {
-        acceptNode(node) {
-            if (!URDU_RE.test(node.textContent || "")) {
-            return NodeFilter.FILTER_REJECT;
-            }
-
+        for (const node of nodes) {
+            if (generated.has(node) || !URDU_RE.test(node.data)) continue;
             const parent = node.parentElement;
-            if (!parent) return NodeFilter.FILTER_REJECT;
-
-            if (
-            parent.closest(
-                "script, style, code, pre, input, textarea, button, select, option, kbd, samp, [contenteditable]:not([contenteditable=false])"
-            )
-            ) {
-            return NodeFilter.FILTER_REJECT;
-            }
-
-            return NodeFilter.FILTER_ACCEPT;
-        },
+            if (!parent || parent.closest(`${PROTECTED}, bdi, .mobile-urdu-quote`)) continue;
+            (parent.closest(BLOCK) || parent).classList.add('mobile-urdu-nastaliq');
+            formatQuotes(node);
         }
-    );
-
-    const nodes = [];
-    while (walker.nextNode()) nodes.push(walker.currentNode);
-
-    for (const node of nodes) {
-        const isolated = isolateInlineUrduQuotes(node.data);
-        if (isolated !== node.data) node.data = isolated;
-        const parent = node.parentElement;
-        const block =
-        parent.closest(
-            'p, li, blockquote, h1, h2, h3, h4, h5, h6, [data-message-author-role], .markdown, .prose'
-        ) || parent;
-
-        block.classList.add("mobile-urdu-nastaliq");
-    }
     }
 
     function start() {
-    injectStyle();
-    markUrdu();
-
-    const observer = new MutationObserver((mutations) => {
-        for (const mutation of mutations) {
-        if (mutation.type === "characterData") {
-            markUrdu(mutation.target.parentElement || document.body);
-        }
-
-        for (const node of mutation.addedNodes) {
-            if (node.nodeType === Node.ELEMENT_NODE) {
-            markUrdu(node);
-            } else if (node.nodeType === Node.TEXT_NODE) {
-            markUrdu(node.parentElement || document.body);
+        injectStyle();
+        markUrdu();
+        const observer = new MutationObserver(mutations => {
+            for (const mutation of mutations) {
+                if (mutation.type === 'characterData') {
+                    const node = mutation.target;
+                    const previous = anchors.get(node);
+                    if (previous && node.data !== previous.prefix) removeOldQuoteParts(node);
+                    markUrdu(node);
+                    continue;
+                }
+                for (const node of mutation.removedNodes) {
+                    const previous = anchors.get(node);
+                    if (previous && node.parentNode !== previous.parent) removeOldQuoteParts(node);
+                }
+                for (const node of mutation.addedNodes) markUrdu(node);
             }
-        }
-        }
-    });
-
-    observer.observe(document.body, {
-        childList: true,
-        characterData: true,
-        subtree: true,
-    });
-
-    setTimeout(markUrdu, 1000);
-    setTimeout(markUrdu, 3000);
+        });
+        observer.observe(document.body, {childList:true, characterData:true, subtree:true});
+        setTimeout(markUrdu, 1000);
+        setTimeout(markUrdu, 3000);
     }
 
     if (document.body) start();
-    else document.addEventListener("DOMContentLoaded", start);
+    else document.addEventListener('DOMContentLoaded', start, {once:true});
 })();

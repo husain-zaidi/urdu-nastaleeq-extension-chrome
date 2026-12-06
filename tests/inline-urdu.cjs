@@ -38,13 +38,6 @@ const server = createServer((req, res) => {
 async function check(context, url, mode) {
   const page = await context.newPage();
   page.setDefaultTimeout(6500);
-  if (mode === 'userscript') {
-    await page.route('https://fonts.googleapis.com/**', route => route.fulfill({
-      contentType:'text/css',
-      body:'@font-face{font-family:"Noto Nastaliq Urdu";src:url("' + url + '/noto.woff2") format("woff2");unicode-range:U+0600-06FF;}',
-    }));
-    await page.addInitScript({path:path.join(root,'urdu_nastaliq_tampermonkey.js')});
-  }
   await page.goto(url);
   await page.waitForFunction(() => document.querySelector('#example').textContent.includes('\u2067'));
   await page.evaluate(() => document.fonts.ready);
@@ -105,6 +98,69 @@ async function check(context, url, mode) {
   await page.close();
 }
 
+async function checkUserscript(context, url) {
+  const page = await context.newPage();
+  page.setDefaultTimeout(6500);
+  await page.route('https://fonts.googleapis.com/**', route => route.fulfill({
+    contentType:'text/css',
+    body:'@font-face{font-family:"Noto Nastaliq Urdu";src:url("' + url + '/noto.woff2") format("woff2");unicode-range:U+0600-06FF;}',
+  }));
+  await page.addInitScript({path:path.join(root,'urdu_nastaliq_tampermonkey.js')});
+  await page.goto(url);
+  await page.locator('#example > bdi').waitFor();
+  await page.evaluate(() => document.fonts.ready);
+  assert.equal(await page.locator('#example').textContent(), raw);
+  assert.equal(await page.locator('#already').textContent(), raw, 'README Unicode isolates are replaced, not nested');
+  assert.equal(await page.locator('#already > bdi').count(), 1);
+  assert.equal(await page.locator('#english-quote > bdi').count(), 0);
+  assert.equal(await page.locator('#code').textContent(), raw);
+  assert.equal(await page.locator('#editor').textContent(), raw);
+  assert.equal(await page.locator('#native > bdi').count(), 0);
+  assert.equal(await page.locator('#example').evaluate(e => getComputedStyle(e).direction), 'ltr');
+  assert.equal(await page.locator('#example > bdi').evaluate(e => getComputedStyle(e).direction), 'rtl');
+  assert.equal(await page.locator('#example').evaluate(() => [...document.fonts].some(f => f.family.includes('Noto Nastaliq Urdu') && f.status === 'loaded')), true);
+
+  const result = await page.locator('#example').evaluate(subject => {
+    const bdi = subject.querySelector('bdi');
+    const range = document.createRange();
+    range.selectNodeContents(bdi);
+    return [280,360,520,788,1400].map(width => {
+      subject.style.width = width + 'px';
+      const p = subject.getBoundingClientRect();
+      const q = bdi.getBoundingClientRect();
+      const lineYs = new Set([...range.getClientRects()].filter(r => r.width > 0).map(r => r.top));
+      return {width, quoteWidth:Math.round(q.width), lines:lineYs.size, quoteOnFreshLine:q.top-p.top>4,
+        noOverflow:q.left>=p.left-1 && q.right<=p.right+1};
+    });
+  });
+  assert.ok(result.every(r => r.noOverflow), JSON.stringify(result));
+  assert.ok(result.find(r=>r.width===280).lines>1, 'narrow phones wrap inside the RTL quote');
+  assert.equal(result.find(r=>r.width===788).lines,1, 'the entire quote fits at screenshot width');
+  assert.equal(result.find(r=>r.width===788).quoteOnFreshLine,true, 'moves together rather than leaving an orphan');
+  assert.equal(result.find(r=>r.width===1400).quoteOnFreshLine,false, 'stays inline when room remains');
+  const screenshot = process.env.URDU_TEST_SCREENSHOT;
+  if (screenshot) {
+    await page.setViewportSize({width:804,height:400});
+    await page.locator('#example').evaluate(e=>e.style.width='788px');
+    await page.locator('#example').screenshot({path:screenshot});
+  }
+  const stream=page.locator('#stream');
+  await stream.evaluate((e,s) => e.textContent=s, raw);
+  await stream.locator('bdi').waitFor();
+  await stream.evaluate((e,s) => e.firstChild.data=s, raw.replace('BBC Urdu','a news site'));
+  await page.waitForFunction(s=>document.querySelector('#stream').textContent===s,raw.replace('BBC Urdu','a news site'));
+  assert.equal(await stream.locator('bdi').count(),1,'no duplicated quote after a streamed change');
+  await stream.evaluate(e=>e.firstChild.data='No quote now.');
+  await page.waitForFunction(()=>document.querySelector('#stream').textContent==='No quote now.');
+  assert.equal(await stream.locator('bdi').count(),0,'stale quote removed when rewritten in English');
+  await stream.evaluate((e,s)=>e.textContent=s+s,raw);
+  await page.waitForFunction(()=>document.querySelectorAll('#stream bdi').length===2);
+  await stream.evaluate(e=>e.firstChild.remove());
+  await page.waitForFunction(()=>document.querySelector('#stream').textContent==='');
+  console.log('userscript: ' + JSON.stringify(result));
+  await page.close();
+}
+
 (async () => {
   await new Promise(r => server.listen(0, '127.0.0.1', r));
   const url='http://127.0.0.1:' + server.address().port;
@@ -118,7 +174,7 @@ async function check(context, url, mode) {
     });
     await check(extension,url,'unpacked Chromium extension');
     mobile=await chromium.launch({headless:true, executablePath:process.env.CHROMIUM_PATH});
-    await check(await mobile.newContext({viewport:{width:390,height:800},isMobile:true,hasTouch:true}),url,'userscript');
+    await checkUserscript(await mobile.newContext({viewport:{width:390,height:800},isMobile:true,hasTouch:true}),url);
   } finally {
     await mobile?.close(); await extension?.close();
     rmSync(profile,{recursive:true,force:true});
