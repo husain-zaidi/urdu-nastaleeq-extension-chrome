@@ -2,7 +2,7 @@
 
 Read Urdu in Nastaliq on the desktop web. This build adds right-to-left handling for Urdu paragraphs with mixed English text, including ChatGPT replies, while keeping code blocks in their normal layout.
 
-**On mobile?** Use the [Urdu Nastaliq Tampermonkey userscript](https://gist.github.com/husain-zaidi/7a48586ebadb81edea7bea89ac45118e) in a browser that supports Tampermonkey or a compatible userscript manager. It changes the reading font to Noto Nastaliq Urdu but does not include the desktop extension's direction fixes or toolbar settings.
+**On mobile?** Use the [Urdu Nastaliq Tampermonkey userscript](https://gist.github.com/husain-zaidi/7a48586ebadb81edea7bea89ac45118e) in a browser that supports Tampermonkey or a compatible userscript manager. It changes the reading font to Noto Nastaliq Urdu and keeps inline Urdu quotes readable inside English paragraphs. The desktop extension also handles whole Urdu blocks and adds toolbar settings.
 
 ## Install the desktop extension
 
@@ -11,7 +11,7 @@ Read Urdu in Nastaliq on the desktop web. This build adds right-to-left handling
 3. Turn on **Developer mode**, select **Load unpacked**, and choose the extracted folder that contains `manifest.json`.
 4. Reload the page you want to read. Use the toolbar popup to change the font or size, or turn the extension off for a site.
 
-Try it on BBC Urdu or on a ChatGPT reply with a phrase such as “میں UK Global Talent visa کا موجودہ پروسیس دیکھ رہا ہوں”. If you already use the userscript on desktop, disable it on that site so both tools are not styling the same text.
+Try it on BBC Urdu or on a ChatGPT reply with a phrase such as “⁧میں معلوم کر رہا ہوں کہ UK Global Talent visa کے لیے درخواست کیسے دی جاتی ہے۔⁩”. If you already use the userscript on desktop, disable it on that site so both tools are not styling the same text.
 
 ## Fonts and privacy
 

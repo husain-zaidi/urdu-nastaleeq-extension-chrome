@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "Urdu Nastaliq",
-  "version": "1.9.14",
+  "version": "1.9.15",
   "description": "Read Urdu in Nastaliq in Chrome and Edge, with right-to-left handling for mixed text and per-site controls.",
   "permissions": [
     "storage",

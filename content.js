@@ -132,6 +132,9 @@ function findUrduContainer(textNode) {
 }
 
 function shouldUseRtlLayout(text) {
+    // Isolated inline quotations have their own direction and must not flip
+    // the English paragraph that contains them.
+    text = text?.replace(/[\u2066-\u2068][^\u2066-\u2069]*\u2069/gu, '');
     if (!text || !/[\u0600-\u06FF]/.test(text)) return false;
 
     const rtlChars = (text.match(/[\u0600-\u06FF\u0750-\u077F\u08A0-\u08FF\uFB50-\uFDFF\uFE70-\uFEFF]/g) || []).length;
@@ -160,11 +163,41 @@ function markUrduContainer(textNode) {
             unwrapUrduSpans(container);
         }
         const text = container.innerText || container.textContent || textNode.textContent || '';
-        if (shouldUseRtlLayout(text)) {
-            container.classList.add('urdu-nastaleeq-rtl');
-        }
+        container.classList.toggle('urdu-nastaleeq-rtl', shouldUseRtlLayout(text));
     }
     return container;
+}
+
+// Direction controls are equivalent to an inline dir="rtl" isolate. Keep the
+// original Text node in place so streamed updates can replace it normally.
+function isolateInlineUrduQuotes(text) {
+    if (!/[\u0600-\u06FF]/u.test(text)) return text;
+    const quotes = /“([^”\n]+)”|«([^»\n]+)»|"([^"\n]+)"|‘([^’\n]+)’/gu;
+    return text.replace(quotes, (quote, curly, guillemet, straight, single, offset) => {
+        const inner = curly ?? guillemet ?? straight ?? single;
+        if (/[\u202A-\u202E\u2066-\u2069]/u.test(inner)) return quote;
+        // Require an Urdu/Arabic-script opening and surrounding Latin prose.
+        // An Urdu paragraph and a Latin quote that only mentions Urdu stay as-is.
+        const firstLetter = inner.match(/\p{Letter}/u)?.[0];
+        if (!firstLetter || !/\p{Script=Arabic}/u.test(firstLetter)) return quote;
+        const before = text.slice(0, offset);
+        const after = text.slice(offset + quote.length);
+        if (!/\p{Script=Latin}/u.test(before + after)) return quote;
+        return quote[0] + '\u2067' + inner + '\u2069' + quote.at(-1);
+    });
+}
+
+const ownInlineIsolates = new WeakMap();
+
+function restoreInlineUrduQuotes() {
+    if (!document.body) return;
+    const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
+    while (walker.nextNode()) {
+        const node = walker.currentNode;
+        const saved = ownInlineIsolates.get(node);
+        if (saved && node.data === saved.isolated) node.data = saved.original;
+        ownInlineIsolates.delete(node);
+    }
 }
 
 function applyNastaleeq(node) {
@@ -172,11 +205,21 @@ function applyNastaleeq(node) {
     if (!extensionSettings.globalEnable || !extensionSettings.isSiteEnabled) return;
 
     if (node.nodeType === Node.TEXT_NODE) {
-        const text = node.textContent;
+        let text = node.textContent;
         if (!text || text.length < 1 || !/[\u0600-\u06FF]/.test(text)) return;
 
         const parent = node.parentElement;
         if (!parent || isProtectedElement(parent)) return;
+
+        const isolated = isolateInlineUrduQuotes(text);
+        if (isolated !== text) {
+            const previous = ownInlineIsolates.get(node);
+            ownInlineIsolates.set(node, {
+                original: previous?.isolated === text ? previous.original : text,
+                isolated,
+            });
+            node.data = text = isolated;
+        }
 
         wakeUp();
         const container = markUrduContainer(node);
@@ -187,7 +230,7 @@ function applyNastaleeq(node) {
         // "میں UK Global Talent visa کا موجودہ پروسیس". The browser's bidi
         // algorithm handles the mixed sentence correctly when the paragraph
         // remains one text flow. Obviously.
-        if (isUrduContainerElement(container)) return;
+        if (isUrduContainerElement(container) || /[\u2066-\u2069]/u.test(text)) return;
 
         let match;
         let lastIndex = 0;
@@ -227,9 +270,7 @@ function applyNastaleeq(node) {
         if (isUrduContainerElement(node) && /[\u0600-\u06FF]/.test(node.textContent || '')) {
             node.classList.add('urdu-nastaleeq-block');
             unwrapUrduSpans(node);
-            if (shouldUseRtlLayout(node.innerText || node.textContent || '')) {
-                node.classList.add('urdu-nastaleeq-rtl');
-            }
+            node.classList.toggle('urdu-nastaleeq-rtl', shouldUseRtlLayout(node.innerText || node.textContent || ''));
             // Keep walking. ChatGPT often puts a whole .markdown div around many
             // paragraphs; marking only that ancestor can be beaten by later site
             // styles. Mark the actual p/li/heading children too. Modern web DOMs:
@@ -281,6 +322,7 @@ function updateStyles() {
     if (!extensionSettings.globalEnable || !extensionSettings.isSiteEnabled) {
         styleEl.textContent = "";
         lastAppliedStyles = "";
+        restoreInlineUrduQuotes();
         return;
     }
 
@@ -394,9 +436,7 @@ function markExistingUrduBlocks(root = document.body) {
         if (!/[\u0600-\u06FF]/.test(text)) return;
         el.classList.add('urdu-nastaleeq-block');
         unwrapUrduSpans(el);
-        if (shouldUseRtlLayout(text)) {
-            el.classList.add('urdu-nastaleeq-rtl');
-        }
+        el.classList.toggle('urdu-nastaleeq-rtl', shouldUseRtlLayout(text));
     });
 }
 
@@ -426,7 +466,7 @@ function init() {
             globalEnable: result.globalEnable !== false,
             fontFamily: result.fontFamily || DEFAULT_FONT_FAMILY,
             fontSize: result.fontSize || 20,
-            isSiteEnabled: (result.siteSettings && result.siteSettings[host] !== false)
+            isSiteEnabled: result.siteSettings?.[host] !== false
         };
 
         if (extensionSettings.globalEnable && extensionSettings.isSiteEnabled) {
