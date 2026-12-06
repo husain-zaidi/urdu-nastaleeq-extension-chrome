@@ -15,7 +15,7 @@ const KEYBOARD_FALSE_POSITIVES = ['keyboard-focused', 'keyboard-focus'];
 const IGNORED_TAGS = new Set(['SCRIPT', 'STYLE', 'NOSCRIPT', 'CODE', 'PRE', 'IFRAME', 'SVG', 'VIDEO', 'CANVAS', 'OBJECT', 'EMBED', 'BR', 'HR', 'HEAD', 'META', 'LINK']);
 const CODE_CONTAINER_SELECTOR = 'pre, code, kbd, samp, textarea, input, [class*="code"], [data-language], [data-testid*="code"]';
 const URDU_TEXT_BLOCK_SELECTOR = 'p, li, blockquote, h1, h2, h3, h4, h5, h6, td, th, figcaption';
-const URDU_MESSAGE_FALLBACK_SELECTOR = '[data-message-author-role], .text-message';
+const URDU_MESSAGE_FALLBACK_SELECTOR = '[data-message-author-role], .text-message, [data-testid="tweetText"]';
 const URDU_CONTAINER_SELECTOR = `${URDU_TEXT_BLOCK_SELECTOR}, ${URDU_MESSAGE_FALLBACK_SELECTOR}`;
 const BROAD_URDU_WRAPPER_SELECTOR = '.markdown, .prose, [data-testid^="conversation-turn"]';
 
@@ -40,7 +40,7 @@ function isCodeLikeElement(node) {
 function isProtectedElement(node) {
     if (!node || node.nodeType !== Node.ELEMENT_NODE) return true;
     if (IGNORED_TAGS.has(node.tagName)) return true;
-    if (isCodeLikeElement(node)) return true;
+    if (isCodeLikeElement(node) || node.closest('bdi.urdu-inline-quote')) return true;
     if (['INPUT', 'TEXTAREA', 'BUTTON', 'SELECT', 'OPTION'].includes(node.tagName)) return true;
     if (node.isContentEditable || (node.getAttribute && node.getAttribute('contenteditable') === 'true')) {
         return true;
@@ -149,7 +149,9 @@ function shouldUseRtlLayout(text) {
 
 function unwrapUrduSpans(container) {
     if (!container || !container.querySelectorAll) return;
-    container.querySelectorAll('span.urdu-nastaleeq').forEach(span => {
+    const spans = container.querySelectorAll('span.urdu-nastaleeq');
+    if (!spans.length) return;
+    spans.forEach(span => {
         span.replaceWith(document.createTextNode(span.textContent || ''));
     });
     container.normalize();
@@ -162,42 +164,99 @@ function markUrduContainer(textNode) {
         if (isUrduContainerElement(container)) {
             unwrapUrduSpans(container);
         }
-        const text = container.innerText || container.textContent || textNode.textContent || '';
+        const text = outerText(container);
         container.classList.toggle('urdu-nastaleeq-rtl', shouldUseRtlLayout(text));
     }
     return container;
 }
 
-// Direction controls are equivalent to an inline dir="rtl" isolate. Keep the
-// original Text node in place so streamed updates can replace it normally.
-function isolateInlineUrduQuotes(text) {
-    if (!/[\u0600-\u06FF]/u.test(text)) return text;
-    const quotes = /“([^”\n]+)”|«([^»\n]+)»|"([^"\n]+)"|‘([^’\n]+)’/gu;
-    return text.replace(quotes, (quote, curly, guillemet, straight, single, offset) => {
-        const inner = curly ?? guillemet ?? straight ?? single;
-        if (/[\u202A-\u202E\u2066-\u2069]/u.test(inner)) return quote;
-        // Require an Urdu/Arabic-script opening and surrounding Latin prose.
-        // An Urdu paragraph and a Latin quote that only mentions Urdu stay as-is.
-        const firstLetter = inner.match(/\p{Letter}/u)?.[0];
-        if (!firstLetter || !/\p{Script=Arabic}/u.test(firstLetter)) return quote;
-        const before = text.slice(0, offset);
-        const after = text.slice(offset + quote.length);
-        if (!/\p{Script=Latin}/u.test(before + after)) return quote;
-        return quote[0] + '\u2067' + inner + '\u2069' + quote.at(-1);
-    });
+const QUOTES = /“([^”\n]+)”|«([^»\n]+)»|"([^"\n]+)"|‘([^’\n]+)’/gu;
+const anchors = new WeakMap();
+const generated = new WeakSet();
+
+function removeOldQuoteParts(node) {
+    const previous = anchors.get(node);
+    if (!previous) return;
+    for (const child of previous.parts) {
+        if (child.parentNode === previous.parent) child.remove();
+    }
+    anchors.delete(node);
 }
 
-const ownInlineIsolates = new WeakMap();
+function formatQuotes(node) {
+    const previous = anchors.get(node);
+    if (previous) {
+        if (node.data === previous.prefix) return;
+        removeOldQuoteParts(node);
+    }
+
+    const text = node.data;
+    const matches = [];
+    for (const match of text.matchAll(QUOTES)) {
+        const original = match[0];
+        // The README already uses a Unicode RTL isolate so it also works
+        // without any extension. The wrapper makes that isolate wrap as a unit.
+        const inner = (match[1] ?? match[2] ?? match[3] ?? match[4])
+            .replace(/^\u2067([^\u2066-\u2069]*)\u2069$/u, '$1');
+        if (/[\u202A-\u202E\u2066-\u2069]/u.test(inner)) continue;
+        const firstLetter = inner.match(/\p{Letter}/u)?.[0];
+        if (!firstLetter || !/\p{Script=Arabic}/u.test(firstLetter)) continue;
+        const end = match.index + original.length;
+        if (!/\p{Script=Latin}/u.test(text.slice(0, match.index) + text.slice(end))) continue;
+        matches.push({start:match.index, end, quote:original[0] + inner + original.at(-1)});
+    }
+    if (!matches.length) return;
+
+    const prefix = text.slice(0, matches[0].start);
+    const parts = [];
+    const parent = node.parentNode;
+    const fragment = document.createDocumentFragment();
+    const add = part => {
+        generated.add(part);
+        parts.push(part);
+        fragment.appendChild(part);
+    };
+    let cursor = matches[0].start;
+    for (const {start, end, quote} of matches) {
+        if (start > cursor) add(document.createTextNode(text.slice(cursor, start)));
+        const isolate = document.createElement('bdi');
+        isolate.dir = 'rtl';
+        isolate.className = 'urdu-inline-quote';
+        isolate.textContent = quote;
+        add(isolate);
+        cursor = end;
+    }
+    if (cursor < text.length) add(document.createTextNode(text.slice(cursor)));
+
+    // Keep the page's original Text node anchored. If a live UI updates
+    // or removes it, the observer drops our generated siblings first.
+    anchors.set(node, {prefix, parent, parts, original:text});
+    node.data = prefix;
+    parent.insertBefore(fragment, node.nextSibling);
+    return true;
+}
 
 function restoreInlineUrduQuotes() {
     if (!document.body) return;
     const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
+    const nodes = [];
+    while (walker.nextNode()) if (anchors.has(walker.currentNode)) nodes.push(walker.currentNode);
+    for (const node of nodes) {
+        const previous = anchors.get(node);
+        if (node.data === previous.prefix) node.data = previous.original;
+        removeOldQuoteParts(node);
+    }
+}
+
+function outerText(element) {
+    if (!element.querySelector('bdi.urdu-inline-quote')) return element.innerText || element.textContent || '';
+    const walker = document.createTreeWalker(element, NodeFilter.SHOW_TEXT);
+    const parts = [];
     while (walker.nextNode()) {
         const node = walker.currentNode;
-        const saved = ownInlineIsolates.get(node);
-        if (saved && node.data === saved.isolated) node.data = saved.original;
-        ownInlineIsolates.delete(node);
+        if (!node.parentElement?.closest('bdi.urdu-inline-quote')) parts.push(node.data);
     }
+    return parts.join('');
 }
 
 function applyNastaleeq(node) {
@@ -205,24 +264,19 @@ function applyNastaleeq(node) {
     if (!extensionSettings.globalEnable || !extensionSettings.isSiteEnabled) return;
 
     if (node.nodeType === Node.TEXT_NODE) {
-        let text = node.textContent;
-        if (!text || text.length < 1 || !/[\u0600-\u06FF]/.test(text)) return;
+        if (generated.has(node)) return;
+        const previous = anchors.get(node);
+        if (previous && node.data !== previous.prefix) removeOldQuoteParts(node);
+        const text = node.textContent;
+        if (!text || !/[\u0600-\u06FF]/.test(text)) return;
 
         const parent = node.parentElement;
         if (!parent || isProtectedElement(parent)) return;
 
-        const isolated = isolateInlineUrduQuotes(text);
-        if (isolated !== text) {
-            const previous = ownInlineIsolates.get(node);
-            ownInlineIsolates.set(node, {
-                original: previous?.isolated === text ? previous.original : text,
-                isolated,
-            });
-            node.data = text = isolated;
-        }
-
+        const wrapped = !parent.closest('bdi') && formatQuotes(node);
         wakeUp();
         const container = markUrduContainer(node);
+        if (wrapped) return;
 
         // If this Urdu text is already inside a paragraph/list/message container,
         // style the container instead of splitting mixed Urdu/English text into
@@ -270,7 +324,7 @@ function applyNastaleeq(node) {
         if (isUrduContainerElement(node) && /[\u0600-\u06FF]/.test(node.textContent || '')) {
             node.classList.add('urdu-nastaleeq-block');
             unwrapUrduSpans(node);
-            node.classList.toggle('urdu-nastaleeq-rtl', shouldUseRtlLayout(node.innerText || node.textContent || ''));
+            node.classList.toggle('urdu-nastaleeq-rtl', shouldUseRtlLayout(outerText(node)));
             // Keep walking. ChatGPT often puts a whole .markdown div around many
             // paragraphs; marking only that ancestor can be beaten by later site
             // styles. Mark the actual p/li/heading children too. Modern web DOMs:
@@ -341,6 +395,17 @@ function updateStyles() {
             font-style: normal !important;
             text-rendering: optimizeLegibility !important;
             color: inherit !important;
+        }
+
+        bdi.urdu-inline-quote {
+            display: inline-block !important;
+            max-inline-size: 100% !important;
+            vertical-align: baseline !important;
+            white-space: normal !important;
+            overflow-wrap: anywhere !important;
+            direction: rtl !important;
+            unicode-bidi: isolate !important;
+            text-align: right !important;
         }
 
         .urdu-nastaleeq-rtl {
@@ -436,7 +501,7 @@ function markExistingUrduBlocks(root = document.body) {
         if (!/[\u0600-\u06FF]/.test(text)) return;
         el.classList.add('urdu-nastaleeq-block');
         unwrapUrduSpans(el);
-        el.classList.toggle('urdu-nastaleeq-rtl', shouldUseRtlLayout(text));
+        el.classList.toggle('urdu-nastaleeq-rtl', shouldUseRtlLayout(outerText(el)));
     });
 }
 
@@ -499,6 +564,10 @@ function observeShadowDOM(root) {
                 continue;
             }
 
+            for (const removed of mutation.removedNodes) {
+                const previous = anchors.get(removed);
+                if (previous && removed.parentNode !== previous.parent) removeOldQuoteParts(removed);
+            }
             for (const addedNode of mutation.addedNodes) {
                 if (addedNode.nodeType === Node.ELEMENT_NODE || addedNode.nodeType === Node.TEXT_NODE) {
                     applyNastaleeq(addedNode);
@@ -549,6 +618,10 @@ const observer = new MutationObserver((mutations) => {
             continue;
         }
 
+        for (const removed of mutation.removedNodes) {
+            const previous = anchors.get(removed);
+            if (previous && removed.parentNode !== previous.parent) removeOldQuoteParts(removed);
+        }
         for (const node of mutation.addedNodes) {
             if (node.nodeType === Node.ELEMENT_NODE || node.nodeType === Node.TEXT_NODE) {
                 mutationQueue.push(node);

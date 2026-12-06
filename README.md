@@ -2,7 +2,7 @@
 
 Read Urdu in Nastaliq on the desktop web. This build adds right-to-left handling for Urdu paragraphs with mixed English text, including ChatGPT replies, while keeping code blocks in their normal layout.
 
-**On mobile?** Use the [Urdu Nastaliq Tampermonkey userscript (raw script)](https://gist.githubusercontent.com/husain-zaidi/7a48586ebadb81edea7bea89ac45118e/raw/urdu_nastaliq_tampermonkey.js) in a browser that supports Tampermonkey or a compatible userscript manager. If importing by URL, copy the raw script link, not the Gist page URL. It changes the reading font to Noto Nastaliq Urdu and keeps inline Urdu quotes together when they fit on a full line, and wraps them right-to-left on narrower screens. The desktop extension also handles whole Urdu blocks and adds toolbar settings.
+**On mobile?** Use the [Urdu Nastaliq Tampermonkey userscript (raw script)](https://gist.githubusercontent.com/husain-zaidi/7a48586ebadb81edea7bea89ac45118e/raw/urdu_nastaliq_tampermonkey.js) in a browser that supports Tampermonkey or a compatible userscript manager. If importing by URL, copy the raw script link, not the Gist page URL. It changes the reading font to Noto Nastaliq Urdu and keeps inline Urdu quotes together when they fit on a full line, and wraps them right-to-left on narrower screens. The desktop extension keeps inline quotes together the same way, handles whole Urdu blocks, and adds toolbar settings. Tampermonkey uses a roomier 2.15 line height for Nastaliq.
 
 ## Install the desktop extension
 

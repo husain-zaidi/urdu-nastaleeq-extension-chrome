@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Urdu Nastaliq
 // @namespace    husain-urdu-nastaliq
-// @version      1.2.0
+// @version      1.2.1
 // @description  Render Urdu in Noto Nastaliq and keep inline Urdu quotes readable when they wrap
 // @match        *://*/*
 // @run-at       document-start
@@ -27,7 +27,7 @@
             .mobile-urdu-nastaliq,
             .mobile-urdu-nastaliq *:not(code):not(pre):not(input):not(textarea):not(button) {
                 font-family: "Noto Nastaliq Urdu", serif !important;
-                line-height: 1.8 !important;
+                line-height: 2.15 !important;
                 text-rendering: optimizeLegibility !important;
             }
 

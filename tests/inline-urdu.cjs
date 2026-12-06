@@ -25,7 +25,9 @@ const html = '<!doctype html><html lang="en"><meta charset="UTF-8"><style>' +
   '<p id="native">یہ اردو زبان میں لکھا ہوا ایک مکمل جملہ ہے۔</p>' +
   '<pre id="code">' + raw + '</pre>' +
   '<p id="editor" contenteditable="true">' + raw + '</p>' +
-  '<p id="stream"></p></html>';
+  '<p id="stream"></p>' +
+  '<div data-message-author-role="assistant"><div class="markdown"><p id="chat">' + raw + '</p></div></div>' +
+  '<div id="tweet" data-testid="tweetText" dir="auto"><span>' + raw + '</span></div></html>';
 const server = createServer((req, res) => {
   if (req.url === '/noto.woff2') {
     res.writeHead(200, {'content-type':'font/woff2','access-control-allow-origin':'*'});
@@ -35,77 +37,14 @@ const server = createServer((req, res) => {
   res.end(html);
 });
 
-async function check(context, url, mode) {
+async function checkLayout(context, url, userscript) {
   const page = await context.newPage();
   page.setDefaultTimeout(6500);
-  await page.goto(url);
-  await page.waitForFunction(() => document.querySelector('#example').textContent.includes('\u2067'));
-  await page.evaluate(() => document.fonts.ready);
-  assert.equal(await page.locator('#example').textContent(), balanced, mode);
-  assert.equal(await page.locator('#already').textContent(), balanced, 'already isolated text is unchanged');
-  assert.equal(await page.locator('#english-quote').textContent(), 'Example: “Please say سلام as a greeting.”');
-  assert.equal(await page.locator('#code').textContent(), raw, 'code is unchanged');
-  assert.equal(await page.locator('#editor').textContent(), raw, 'editable text is unchanged');
-  assert.equal((await page.locator('#native').textContent()).includes('\u2067'), false);
-  assert.equal(await page.locator('#example').evaluate(e => getComputedStyle(e).direction), 'ltr');
-  assert.equal(await page.locator('#example').evaluate(() => [...document.fonts].some(f => f.family.includes('Noto Nastaliq Urdu') && f.status === 'loaded')), true, 'Urdu web font loaded');
-
-  const changed = raw.replace('BBC Urdu','a news site');
-  await page.locator('#stream').evaluate((e,s) => e.textContent=s, raw);
-  await page.waitForFunction(s => document.querySelector('#stream').textContent===s, balanced);
-  await page.locator('#stream').evaluate((e,s) => e.firstChild.data=s, changed);
-  await page.waitForFunction(s => document.querySelector('#stream').textContent===s, balanced.replace('BBC Urdu','a news site'));
-
-  // Compare the actual visual character positions against native <bdi dir="rtl">
-  // at several widths. Control characters are not part of the visual layout.
-  const results = await page.evaluate(async ({before,quote,after,raw}) => {
-    const subject = document.querySelector('#example');
-    const expected = document.createElement('div');
-    const baseline = document.createElement('div');
-    for (const el of [expected,baseline]) {
-      el.className='reference'; el.contentEditable='true';
-      const css=getComputedStyle(subject);
-      for (const prop of ['fontFamily','fontSize','fontWeight','fontStyle','fontFeatureSettings','lineHeight','textRendering']) el.style[prop]=css[prop];
-      document.body.append(el);
-    }
-    const bdi=document.createElement('bdi');bdi.dir='rtl';bdi.textContent=quote;
-    expected.append(before,bdi,after);
-    baseline.textContent=raw;
-    await document.fonts.ready;
-    const readLayout=el=>{
-      const origin=el.getBoundingClientRect(),w=document.createTreeWalker(el,NodeFilter.SHOW_TEXT);
-      const result=[];while(w.nextNode()){
-        const n=w.currentNode;
-        for(let i=0;i<n.data.length;i++){
-          const ch=n.data[i];if(/\s|[\u2066-\u2069]/u.test(ch))continue;
-          const r=document.createRange();r.setStart(n,i);r.setEnd(n,i+1);
-          const q=r.getBoundingClientRect();result.push([ch,q.x-origin.x,q.y-origin.y]);
-        }
-      }
-      return result;
-    };
-    return [280,360,520,788].map(width=>{
-      for(const el of [subject,expected,baseline])el.style.width=width+'px';
-      const actual=readLayout(subject), ref=readLayout(expected), original=readLayout(baseline);
-      const equal=(a,b)=>a.length===b.length&&a.every(([c,x,y],i)=>c===b[i][0]&&Math.abs(x-b[i][1])<0.2&&Math.abs(y-b[i][2])<0.2);
-      const quoteLines = new Set(actual.slice(before.replace(/\s/g,'').length, before.replace(/\s/g,'').length+quote.replace(/\s/g,'').length).map(r=>r[2])).size;
-      return {width, matches:equal(actual,ref), baselineDiffers:!equal(original,ref), quoteLines};
-    });
-  },{before,quote,after,raw});
-  assert.ok(results.every(x=>x.matches), JSON.stringify(results));
-  assert.ok(results.some(x=>x.baselineDiffers && x.quoteLines>1), 'reproduced the original wrap problem');
-  console.log(mode + ': ' + JSON.stringify(results));
-  await page.close();
-}
-
-async function checkUserscript(context, url) {
-  const page = await context.newPage();
-  page.setDefaultTimeout(6500);
-  await page.route('https://fonts.googleapis.com/**', route => route.fulfill({
+  if (userscript) await page.route('https://fonts.googleapis.com/**', route => route.fulfill({
     contentType:'text/css',
     body:'@font-face{font-family:"Noto Nastaliq Urdu";src:url("' + url + '/noto.woff2") format("woff2");unicode-range:U+0600-06FF;}',
   }));
-  await page.addInitScript({path:path.join(root,'urdu_nastaliq_tampermonkey.js')});
+  if (userscript) await page.addInitScript({path:path.join(root,'urdu_nastaliq_tampermonkey.js')});
   await page.goto(url);
   await page.locator('#example > bdi').waitFor();
   await page.evaluate(() => document.fonts.ready);
@@ -117,8 +56,20 @@ async function checkUserscript(context, url) {
   assert.equal(await page.locator('#editor').textContent(), raw);
   assert.equal(await page.locator('#native > bdi').count(), 0);
   assert.equal(await page.locator('#example').evaluate(e => getComputedStyle(e).direction), 'ltr');
+  for (const item of ['#chat', '#tweet']) {
+    await page.locator(item + ' bdi').waitFor();
+    assert.equal(await page.locator(item + ' bdi').count(), 1, item + ' quote isolated');
+    assert.equal(await page.locator(item).textContent(), raw, item + ' order unchanged');
+    assert.equal(await page.locator(item).evaluate(e => getComputedStyle(e).direction), 'ltr', item + ' English outer direction');
+  }
   assert.equal(await page.locator('#example > bdi').evaluate(e => getComputedStyle(e).direction), 'rtl');
   assert.equal(await page.locator('#example').evaluate(() => [...document.fonts].some(f => f.family.includes('Noto Nastaliq Urdu') && f.status === 'loaded')), true);
+
+  const ratio = await page.locator('#example').evaluate(e => {
+    const style = getComputedStyle(e);
+    return parseFloat(style.lineHeight) / parseFloat(style.fontSize);
+  });
+  assert.ok(Math.abs(ratio-(userscript?2.15:1.8))<0.01, 'expected line height: '+ratio);
 
   const result = await page.locator('#example').evaluate(subject => {
     const bdi = subject.querySelector('bdi');
@@ -157,7 +108,7 @@ async function checkUserscript(context, url) {
   await page.waitForFunction(()=>document.querySelectorAll('#stream bdi').length===2);
   await stream.evaluate(e=>e.firstChild.remove());
   await page.waitForFunction(()=>document.querySelector('#stream').textContent==='');
-  console.log('userscript: ' + JSON.stringify(result));
+  console.log((userscript?'Tampermonkey':'Unpacked desktop extension') + ' line height ' + ratio.toFixed(2) + ': ' + JSON.stringify(result));
   await page.close();
 }
 
@@ -172,9 +123,9 @@ async function checkUserscript(context, url) {
       ignoreDefaultArgs:['--disable-extensions'],
       args:['--disable-extensions-except='+root,'--load-extension='+root],
     });
-    await check(extension,url,'unpacked Chromium extension');
+    await checkLayout(extension,url,false);
     mobile=await chromium.launch({headless:true, executablePath:process.env.CHROMIUM_PATH});
-    await checkUserscript(await mobile.newContext({viewport:{width:390,height:800},isMobile:true,hasTouch:true}),url);
+    await checkLayout(await mobile.newContext({viewport:{width:390,height:800},isMobile:true,hasTouch:true}),url,true);
   } finally {
     await mobile?.close(); await extension?.close();
     rmSync(profile,{recursive:true,force:true});
